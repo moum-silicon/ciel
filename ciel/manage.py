@@ -358,25 +358,35 @@ def optimize(pdk_root, version_object: Version):
 
     family = Family.by_name[version_object.pdk]
 
-    paths_by_hash: Dict[str, str] = {}
-    duplicate_bytes = 0
+    # Only files of equal size can be identical: group by size first so that
+    # files with a unique size are never read.
+    paths_by_size: Dict[int, List[str]] = {}
     for variant in family.variants:
         for dirname, _, files in os.walk(os.path.join(version_directory, variant)):
             for file in files:
                 path = os.path.join(dirname, file)
                 if os.path.islink(path):
                     continue
-                file_hash = hashlib.sha256()
-                with open(path, "rb") as f:
-                    data = f.read(1 << 16)
-                    file_hash.update(data)
-                digest = file_hash.hexdigest()
-                if digest in paths_by_hash:
-                    duplicate_bytes += os.path.getsize(path)
-                    twin = paths_by_hash[digest]
-                    os.unlink(path)
-                    twin_rel = os.path.relpath(twin, dirname)
-                    os.symlink(twin_rel, path)
-                else:
-                    paths_by_hash[digest] = path
+                paths_by_size.setdefault(os.path.getsize(path), []).append(path)
+
+    duplicate_bytes = 0
+    for size, paths in paths_by_size.items():
+        if len(paths) < 2:
+            continue
+        paths_by_hash: Dict[str, str] = {}
+        for path in paths:
+            # Hash the whole file, in chunks: files can be larger than 100 MB.
+            file_hash = hashlib.sha256()
+            with open(path, "rb") as f:
+                while chunk := f.read(1 << 20):
+                    file_hash.update(chunk)
+            digest = file_hash.hexdigest()
+            if digest in paths_by_hash:
+                duplicate_bytes += size
+                twin = paths_by_hash[digest]
+                os.unlink(path)
+                twin_rel = os.path.relpath(twin, os.path.dirname(path))
+                os.symlink(twin_rel, path)
+            else:
+                paths_by_hash[digest] = path
     return duplicate_bytes
